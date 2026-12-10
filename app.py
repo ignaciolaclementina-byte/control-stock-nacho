@@ -31,6 +31,7 @@ import io
 from PIL import Image
 import urllib.parse
 import hashlib
+import time as _time
 import json
 import smtplib
 from email.mime.text import MIMEText
@@ -552,6 +553,8 @@ class _DB:
             self._raw = sqlite3.connect("stock_agroquimicos.db", check_same_thread=False)
             self._pg  = False
 
+    _last_ping = 0.0
+
     def cursor(self) -> _Cur:
         return _Cur(self._raw.cursor(), self._pg)
 
@@ -588,7 +591,10 @@ def conectar_db() -> _DB:
         try:
             if not db._pg:
                 raise RuntimeError("fallback sqlite cacheado")
-            db._raw.cursor().execute("SELECT 1")
+            _now = _time.time()
+            if _now - db._last_ping > 30:
+                db._raw.cursor().execute("SELECT 1")
+                db._last_ping = _now
         except Exception:
             _get_cached_db.clear()
             db = _get_cached_db()
@@ -2404,7 +2410,13 @@ def gauge_kpi(valor, meta, titulo, unidad=""):
 # ─────────────────────────────────────────────────────────────────────────────
 # 11. INIT
 # ─────────────────────────────────────────────────────────────────────────────
-inicializar_db()
+@st.cache_resource(show_spinner=False)
+def _inicializar_db_una_vez() -> bool:
+    inicializar_db()
+    return (not IS_POSTGRES) or conectar_db()._pg
+
+if not _inicializar_db_una_vez():
+    _inicializar_db_una_vez.clear()
 
 # Session state
 _defaults = {
