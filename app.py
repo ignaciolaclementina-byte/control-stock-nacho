@@ -584,14 +584,25 @@ def _get_cached_db() -> _DB:
 def conectar_db() -> _DB:
     if IS_POSTGRES:
         db = _get_cached_db()
-        # Reconectar si la conexión se cerró
+        # Reconectar si la conexión se cerró o si quedó cacheado el fallback a SQLite
         try:
+            if not db._pg:
+                raise RuntimeError("fallback sqlite cacheado")
             db._raw.cursor().execute("SELECT 1")
         except Exception:
             _get_cached_db.clear()
             db = _get_cached_db()
         return db
     return _DB()
+
+
+def _assert_pg(conn) -> None:
+    """Corta imports batch si Supabase está configurado pero la conexión cayó a SQLite."""
+    if IS_POSTGRES and not conn._pg:
+        raise RuntimeError(
+            "Supabase no disponible: importación cancelada para no guardar en la "
+            "base SQLite temporal. Reintentá en unos minutos."
+        )
 
 
 def _rsql(sql: str, conn, params=None) -> pd.DataFrame:
@@ -5479,7 +5490,8 @@ def _render_tab9():
                     _prog.progress(45, "Insertando productos (batch)...")
                     productos_uniq = {r["nom"]: r for r in filas_raw}
                     prod_batch = [(p["nom"], p["uni"], p["cod"]) for p in productos_uniq.values()]
-                    if IS_POSTGRES:
+                    _assert_pg(conn)
+                    if conn._pg:
                         from psycopg2.extras import execute_values as _ev
                         _rc = conn._raw.cursor()
                         _ev(_rc,
@@ -5514,7 +5526,7 @@ def _render_tab9():
                             r["stk"], r["lot"], "Saldo Inicial",
                             r["dep"], "excel", _usu
                         ))
-                    if IS_POSTGRES:
+                    if conn._pg:
                         from psycopg2.extras import execute_values as _ev
                         _rc2 = conn._raw.cursor()
                         _ev(_rc2,
@@ -6705,7 +6717,8 @@ def _render_tab11():
                          row[4], row[5], row[6], row[7], row[8], row[9], row[10])
                         for row in df_prev_mg[_cols].itertuples(index=False, name=None)
                     ]
-                    if IS_POSTGRES:
+                    _assert_pg(conn)
+                    if conn._pg:
                         from psycopg2.extras import execute_values as _ev
                         _rc_mg = conn._raw.cursor()
                         _ev(_rc_mg, """INSERT INTO entregas
@@ -7881,7 +7894,8 @@ def _render_tab_traz():
                         ))
 
                     if _mov_batch:
-                        if IS_POSTGRES:
+                        _assert_pg(_conn_t)
+                        if _conn_t._pg:
                             from psycopg2.extras import execute_values as _ev
                             _ev(_conn_t._raw.cursor(),
                                 """INSERT INTO movimientos
