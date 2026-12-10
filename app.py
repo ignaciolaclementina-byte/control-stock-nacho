@@ -8341,6 +8341,15 @@ def _html_ficha_imprimible(nombre, pa, pqs, cul, dos, prov, obs, cat, color):
 </body>
 </html>"""
 
+def _rerun_fragment() -> None:
+    """Rerun del fragmento; si la corrida actual es completa (no de fragmento) Streamlit
+    lanza StreamlitAPIException: en ese caso se hace un rerun normal de la app."""
+    try:
+        st.rerun(scope="fragment")
+    except Exception:  # RerunException hereda de BaseException, no se captura
+        st.rerun()
+
+
 @st.fragment
 def _render_tab_fichas():
     st.subheader("📖 Fichas de Productos")
@@ -8351,13 +8360,13 @@ def _render_tab_fichas():
             with st.spinner("Cargando fichas..."):
                 inicializar_fichas_default()
             st.success("✅ Fichas cargadas.")
-            st.rerun(scope="fragment")
+            _rerun_fragment()
     with col_upd:
         if st.button("⚠️ Actualizar TODAS las fichas", help="Sobreescribe todos los datos con los valores corregidos del sistema."):
             with st.spinner("Actualizando..."):
                 inicializar_fichas_default(sobreescribir=True)
             st.success("✅ Todas las fichas actualizadas.")
-            st.rerun(scope="fragment")
+            _rerun_fragment()
 
     st.markdown("---")
 
@@ -8520,7 +8529,7 @@ def _render_tab_fichas():
                     "actualizado_en": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 })
                 st.success("✅ Ficha guardada.")
-                st.rerun(scope="fragment")
+                _rerun_fragment()
 
     # ══════════════════════════════════════════════════════════════════════════
     # MODO: EDITAR EN TABLA
@@ -8566,7 +8575,7 @@ def _render_tab_fichas():
                 })
                 _cnt += 1
             st.success(f"✅ {_cnt} fichas guardadas.")
-            st.rerun(scope="fragment")
+            _rerun_fragment()
 
     # ══════════════════════════════════════════════════════════════════════════
     # MODO: COMPARAR PRODUCTOS
