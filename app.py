@@ -26,7 +26,6 @@ def now_ar() -> datetime:
 import plotly.express as px
 import plotly.graph_objects as go
 import numpy as np
-import cv2
 import io
 from PIL import Image
 import urllib.parse
@@ -1224,6 +1223,7 @@ def es_admin():
 
 def decodificar_qr_reforzado(foto_input):
     if foto_input is None: return None
+    import cv2  # import perezoso: solo se carga al escanear un QR
     try:
         foto_input.seek(0)
         img = np.array(Image.open(foto_input).convert('RGB'))
@@ -1240,6 +1240,7 @@ def decodificar_qr_reforzado(foto_input):
 # ─────────────────────────────────────────────────────────────────────────────
 # 8. EXPORTS
 # ─────────────────────────────────────────────────────────────────────────────
+@st.cache_data(max_entries=32, show_spinner=False)
 def to_excel_bytes(df, sheet_name="Hoja1"):
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as w:
