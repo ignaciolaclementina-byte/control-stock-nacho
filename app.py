@@ -2540,7 +2540,7 @@ st.markdown(f"""
 
 # session_state para cache lazy por tab (se carga la primera vez que se abre cada tab)
 
-tab1, tab11, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab12, tab_traz, tab_fichas = st.tabs([
+_TAB_LABELS = [
     "⚡ Panel",
     "🔄 Sin Entregar MG",
     "📦 LC / LCAGRO",
@@ -2555,7 +2555,20 @@ tab1, tab11, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab12, tab_t
     "🏷️ Lista de Precios",
     "🔍 Trazabilidad",
     "📖 Fichas",
-])
+]
+# Carga perezosa: con on_change="rerun" solo se ejecuta el cuerpo de la pestaña abierta (tab.open).
+try:
+    _TABS = st.tabs(_TAB_LABELS, on_change="rerun", key="tabs_principal")
+    _LAZY_TABS = True
+except TypeError:  # Streamlit viejo sin on_change
+    _TABS = st.tabs(_TAB_LABELS)
+    _LAZY_TABS = False
+tab1, tab11, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab12, tab_traz, tab_fichas = _TABS
+
+
+def _tab_abierta(t) -> bool:
+    return (not _LAZY_TABS) or bool(t.open)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # TAB 1 — PANEL DE CONTROL
@@ -3709,11 +3722,15 @@ def mostrar_tab_entregas(hoja_nombre, titulo):
                            file_name=f"entregas_{hoja_nombre.replace(' ','_')}.xlsx")
 
 
-with tab1: _render_tab1()
+with tab1:
+    if _tab_abierta(tab1): _render_tab1()
 
-with tab2: mostrar_tab_entregas("LA CLEMENTINA S.A", "📋 Entregas — La Clementina / LCAgro")
-with tab3: mostrar_tab_entregas("BAYER DEP55",       "🌿 Consignado Bayer — Depósito 55")
-with tab4: mostrar_tab_entregas("BAYER DIRECTA",     "🚚 Facturación Directa Bayer 43-60")
+with tab2:
+    if _tab_abierta(tab2): mostrar_tab_entregas("LA CLEMENTINA S.A", "📋 Entregas — La Clementina / LCAgro")
+with tab3:
+    if _tab_abierta(tab3): mostrar_tab_entregas("BAYER DEP55",       "🌿 Consignado Bayer — Depósito 55")
+with tab4:
+    if _tab_abierta(tab4): mostrar_tab_entregas("BAYER DIRECTA",     "🚚 Facturación Directa Bayer 43-60")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -3965,7 +3982,8 @@ def _render_tab5():
 # TAB 6 — HISTORIAL
 # ═══════════════════════════════════════════════════════════════════════════════
 
-with tab5: _render_tab5()
+with tab5:
+    if _tab_abierta(tab5): _render_tab5()
 
 @st.fragment
 def _render_tab6():
@@ -4156,7 +4174,8 @@ def _render_tab6():
 # TAB 7 — VALORIZACIÓN Y PRECIOS
 # ═══════════════════════════════════════════════════════════════════════════════
 
-with tab6: _render_tab6()
+with tab6:
+    if _tab_abierta(tab6): _render_tab6()
 
 @st.fragment
 def _render_tab7():
@@ -4403,7 +4422,8 @@ def _render_tab7():
 # TAB 8 — REPORTES
 # ═══════════════════════════════════════════════════════════════════════════════
 
-with tab7: _render_tab7()
+with tab7:
+    if _tab_abierta(tab7): _render_tab7()
 
 @st.fragment
 def _render_tab8():
@@ -5412,7 +5432,8 @@ def _render_tab8():
 # TAB 9 — CONFIGURACIÓN
 # ═══════════════════════════════════════════════════════════════════════════════
 
-with tab8: _render_tab8()
+with tab8:
+    if _tab_abierta(tab8): _render_tab8()
 
 @st.fragment
 def _render_tab9():
@@ -5989,7 +6010,8 @@ def _render_tab9():
 # TAB 10 — PLAN COMERCIAL 2026-2027
 # ═══════════════════════════════════════════════════════════════════════════════
 
-with tab9: _render_tab9()
+with tab9:
+    if _tab_abierta(tab9): _render_tab9()
 
 @st.fragment
 def _render_tab10():
@@ -7815,11 +7837,14 @@ def _render_tab12():
         else:
             st.caption("Agregá productos para armar el presupuesto.")
 
-with tab10: _render_tab10()
+with tab10:
+    if _tab_abierta(tab10): _render_tab10()
 
-with tab11: _render_tab11()
+with tab11:
+    if _tab_abierta(tab11): _render_tab11()
 
-with tab12: _render_tab12()
+with tab12:
+    if _tab_abierta(tab12): _render_tab12()
 
 # ── Función global cacheada para trazabilidad ─────────────────────────────────
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -8114,7 +8139,8 @@ def _render_tab_traz():
         elif not PDF_AVAILABLE:
             st.caption("PDF no disponible (reportlab no instalado)")
 
-with tab_traz: _render_tab_traz()
+with tab_traz:
+    if _tab_abierta(tab_traz): _render_tab_traz()
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # TAB FICHAS DE PRODUCTOS
@@ -8645,6 +8671,7 @@ def _render_tab_fichas():
                                          mime="text/html", key=f"cmp_print_{i}")
 
 with tab_fichas:
+  if _tab_abierta(tab_fichas):
     try:
         _render_tab_fichas()
     except Exception as _e_fichas:
