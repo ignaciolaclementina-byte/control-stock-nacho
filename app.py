@@ -8377,186 +8377,644 @@ def _rerun_fragment() -> None:
         st.rerun()
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# FICHAS — utilidades técnicas (dosis, presentación, cobertura de stock)
+# ═════════════════════════════════════════════════════════════════════════════
+import math as _math
+from html import escape as _hesc
+
+_BADGE_COLOR = {
+    "Herbicida": "green", "Fungicida": "violet", "Insecticida": "red",
+    "Curasemilla/Inoculante": "blue", "Fertilizante/Foliar": "orange",
+    "Coadyuvante": "gray", "Fumigante": "gray",
+}
+_U = r"(?:lts?|l|cc|ml|kgs?|grs?|gr|g)"
+_UNIDAD_BASE = {"l": ("L", 1.0), "lt": ("L", 1.0), "lts": ("L", 1.0),
+                "cc": ("L", 0.001), "ml": ("L", 0.001),
+                "kg": ("kg", 1.0), "kgs": ("kg", 1.0),
+                "g": ("kg", 0.001), "gr": ("kg", 0.001), "grs": ("kg", 0.001)}
+_RX_DOSIS_RANGO = _re.compile(
+    rf"(\d+(?:[.,]\d+)?)\s*({_U})?\s*[-–]\s*(\d+(?:[.,]\d+)?)\s*({_U})\b\s*/\s*ha\b", _re.I)
+_RX_DOSIS_SIMPLE = _re.compile(rf"(\d+(?:[.,]\d+)?)\s*({_U})\b\s*/\s*ha\b", _re.I)
+_RX_PACK = _re.compile(rf"\bx\s*(\d+(?:[.,]\d+)?)\s*({_U})?\b", _re.I)
+
+
+def _num(s) -> float:
+    return float(str(s).replace(",", "."))
+
+
+def _parse_dosis(txt):
+    """'1,5-3,0 L/ha' -> (1.5, 3.0, 'L'); '35-50 g/ha' -> (0.035, 0.05, 'kg'). None si no es por hectárea."""
+    t = str(txt or "")
+    m = _RX_DOSIS_RANGO.search(t)
+    if m:
+        a, u1, b, u2 = m.groups()
+        u1 = u1 or u2
+        b1, f1 = _UNIDAD_BASE[u1.lower()]
+        b2, f2 = _UNIDAD_BASE[u2.lower()]
+        if b1 != b2:
+            return None
+        lo, hi = _num(a) * f1, _num(b) * f2
+        return (min(lo, hi), max(lo, hi), b1)
+    m = _RX_DOSIS_SIMPLE.search(t)
+    if m:
+        a, u = m.groups()
+        base, f = _UNIDAD_BASE[u.lower()]
+        v = _num(a) * f
+        return (v, v, base)
+    return None
+
+
+def _parse_pack(nombre):
+    """Presentación inferida del nombre ('... x 20', 'X 5 LTS'): (cantidad_en_base, base|None)."""
+    m = _RX_PACK.search(str(nombre or ""))
+    if not m:
+        return None
+    q = _num(m.group(1))
+    u = (m.group(2) or "").lower()
+    if u:
+        base, f = _UNIDAD_BASE[u]
+        return (q * f, base)
+    return (q, None)
+
+
+def _pack_en(pack, base_dosis):
+    if not pack:
+        return None
+    q, b = pack
+    return q if (b is None or b == base_dosis) else None
+
+
+def _fmt_cant(x: float, base: str) -> str:
+    if base == "L":
+        return f"{x * 1000:,.0f} cc" if x < 1 else f"{x:,.1f} L"
+    return f"{x * 1000:,.0f} g" if x < 1 else f"{x:,.1f} kg"
+
+
+def _cultivos_lista(txt) -> list:
+    out = []
+    for t in str(txt or "").replace(" y ", ",").split(","):
+        t = t.strip()
+        if not t:
+            continue
+        tl = t.lower()
+        if tl.startswith("todos"):
+            out.append("Todos los cultivos")
+        elif tl.startswith("uso general"):
+            out.append("Uso general")
+        else:
+            out.append(t.split()[0].capitalize())
+    return list(dict.fromkeys(out))
+
+
+def _fichas_enriquecidas(todas, stock_map):
+    df = todas.copy()
+    for c in ("principio_activo", "categoria", "para_que_sirve", "cultivos", "dosis", "proveedor", "observaciones"):
+        if c not in df.columns:
+            df[c] = ""
+        df[c] = df[c].fillna("").astype(str)
+    df["stock"] = df["nombre"].map(stock_map).fillna(0.0).astype(float)
+    df["cult_list"] = df["cultivos"].apply(_cultivos_lista)
+    df["dosis_ok"] = df["dosis"].apply(lambda d: _parse_dosis(d) is not None)
+    df["completa"] = (df["principio_activo"].str.strip() != "") & (df["cultivos"].str.strip() != "") \
+                     & (df["dosis"].str.strip() != "") & (df["para_que_sirve"].str.strip() != "")
+    return df
+
+
+def _fichas_abrir(nombre: str = "", modo: str = "📚 Catálogo"):
+    st.session_state["ficha_sel"] = nombre
+    st.session_state["_fichas_modo_next"] = modo
+
+
+def _fichas_pag(delta: int):
+    st.session_state["ficha_pag"] = max(0, st.session_state.get("ficha_pag", 0) + delta)
+
+
+def _stock_icono(v: float) -> str:
+    return "🔴" if v < 0 else ("⚪" if v == 0 else "🟢")
+
+
+def _slug(s: str) -> str:
+    return hashlib.md5(str(s).encode("utf-8")).hexdigest()[:8]
+
+
+def _abrir_desde_tabla(ev, nombres: list):
+    """Si hay una fila seleccionada en un st.dataframe, abre esa ficha."""
+    try:
+        filas = ev.selection.rows
+    except Exception:
+        filas = []
+    if filas:
+        _fichas_abrir(nombres[filas[0]])
+        _rerun_fragment()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Catálogo (tarjetas / tabla)
+# ─────────────────────────────────────────────────────────────────────────────
+def _fichas_catalogo(df, todos_prods):
+    n_tot = len(df)
+    n_stock = int((df["stock"] > 0).sum())
+    n_neg = int((df["stock"] <= 0).sum())
+    pct_comp = (df["completa"].mean() * 100) if n_tot else 0.0
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Productos en catálogo", f"{n_tot}")
+    k2.metric("Con stock", f"{n_stock}", help="Stock actual > 0 en MacroGest")
+    k3.metric("Sin stock", f"{n_neg}", help="Stock actual igual o menor a 0 en MacroGest")
+    k4.metric("Fichas completas", f"{pct_comp:.0f}%", help="Con principio activo, uso, cultivos y dosis cargados")
+
+    # ── Filtros ──
+    cats = [c for c in _CATS_ORDEN if c != "Todos"]
+    cnt = df["categoria"].value_counts().to_dict()
+    opciones = [f"{c} ({cnt.get(c, 0)})" for c in cats if cnt.get(c, 0) > 0]
+    sel_cat = st.pills("Categoría", opciones, selection_mode="single", key="ficha_f_cat")
+    cat_f = sel_cat.rsplit(" (", 1)[0] if sel_cat else None
+
+    f1, f2, f3, f4 = st.columns([3, 2, 1.2, 1.4])
+    texto = f1.text_input("Buscar", placeholder="Producto, principio activo, plaga, cultivo, dosis…",
+                          key="ficha_f_texto", label_visibility="collapsed")
+    todos_cult = sorted({c for lst in df["cult_list"] for c in lst})
+    cult_f = f2.multiselect("Cultivo", todos_cult, key="ficha_f_cult", placeholder="Filtrar por cultivo",
+                            label_visibility="collapsed")
+    solo_stock = f3.toggle("Con stock", key="ficha_f_stock")
+    orden = f4.selectbox("Orden", ["Nombre A-Z", "Mayor stock", "Categoría"], key="ficha_f_orden",
+                         label_visibility="collapsed")
+
+    v1, v2 = st.columns([2, 3])
+    vista = v1.segmented_control("Vista", ["🗂️ Tarjetas", "📋 Tabla"], default="🗂️ Tarjetas",
+                                 key="ficha_f_vista", label_visibility="collapsed") or "🗂️ Tarjetas"
+    v2.selectbox("Ir directo a un producto", todos_prods_sorted(todos_prods), key="ficha_jump", index=None,
+                 label_visibility="collapsed", placeholder="Ir directo a un producto…",
+                 on_change=lambda: _fichas_abrir(st.session_state.get("ficha_jump", ""))
+                 if st.session_state.get("ficha_jump") else None)
+
+    res = df.copy()
+    if cat_f:
+        res = res[res["categoria"] == cat_f]
+    if cult_f:
+        sel = set(cult_f)
+        res = res[res["cult_list"].apply(lambda l: bool(sel & set(l)) or "Todos los cultivos" in l)]
+    if solo_stock:
+        res = res[res["stock"] > 0]
+    if texto.strip():
+        palabras = texto.lower().split()
+        blob = (res["nombre"] + " " + res["principio_activo"] + " " + res["para_que_sirve"] + " "
+                + res["cultivos"] + " " + res["dosis"] + " " + res["observaciones"]).str.lower()
+        for p in palabras:
+            blob_ok = blob.str.contains(_re.escape(p), na=False)
+            res, blob = res[blob_ok], blob[blob_ok]
+    if orden == "Mayor stock":
+        res = res.sort_values("stock", ascending=False)
+    elif orden == "Categoría":
+        res = res.sort_values(["categoria", "nombre"])
+    else:
+        res = res.sort_values("nombre")
+    res = res.reset_index(drop=True)
+
+    firma = (cat_f, tuple(cult_f), solo_stock, texto, orden, vista)
+    if st.session_state.get("_ficha_firma") != firma:
+        st.session_state["_ficha_firma"] = firma
+        st.session_state["ficha_pag"] = 0
+
+    st.caption(f"**{len(res)}** producto(s) · clic en una tarjeta o fila para abrir la ficha técnica")
+    if res.empty:
+        st.info("Sin resultados con esos filtros.")
+        return
+
+    if vista == "📋 Tabla":
+        tbl = res[["nombre", "categoria", "principio_activo", "cultivos", "dosis", "stock"]].copy()
+        tbl.columns = ["Producto", "Categoría", "Principio activo", "Cultivos", "Dosis", "Stock"]
+        ev = st.dataframe(
+            tbl, use_container_width=True, hide_index=True, on_select="rerun",
+            selection_mode="single-row", key="ficha_tabla_cat", height=520,
+            column_config={
+                "Producto": st.column_config.TextColumn(width="medium"),
+                "Categoría": st.column_config.TextColumn(width="small"),
+                "Principio activo": st.column_config.TextColumn(width="medium"),
+                "Cultivos": st.column_config.TextColumn(width="small"),
+                "Dosis": st.column_config.TextColumn(width="small"),
+                "Stock": st.column_config.NumberColumn(format="%.1f"),
+            })
+        _abrir_desde_tabla(ev, res["nombre"].tolist())
+        return
+
+    por_pag = 12
+    n_pag = max(1, _math.ceil(len(res) / por_pag))
+    pag = min(st.session_state.get("ficha_pag", 0), n_pag - 1)
+    st.session_state["ficha_pag"] = pag
+    chunk = res.iloc[pag * por_pag:(pag + 1) * por_pag]
+    filas = [chunk.iloc[i:i + 3] for i in range(0, len(chunk), 3)]
+    for fila in filas:
+        cols = st.columns(3)
+        for col, (_, r) in zip(cols, fila.iterrows()):
+            with col:
+                with st.container(border=True, height=272):
+                    color = _BADGE_COLOR.get(r["categoria"], "gray")
+                    st.markdown(f"**{r['nombre']}**")
+                    st.markdown(f":{color}-badge[{r['categoria'] or 'Sin categoría'}]")
+                    st.caption(f"🧪 {r['principio_activo'] or '—'}")
+                    st.caption(f"🌱 {r['cultivos'] or '—'}  ·  💧 {r['dosis'] or '—'}")
+                    st.caption(f"{_stock_icono(r['stock'])} Stock: **{r['stock']:,.0f}**")
+                    st.button("Ver ficha técnica →", key=f"fcard_{_slug(r['nombre'])}",
+                              on_click=_fichas_abrir, args=(r["nombre"],), use_container_width=True)
+    if n_pag > 1:
+        p1, p2, p3 = st.columns([1, 2, 1])
+        p1.button("◀ Anterior", on_click=_fichas_pag, args=(-1,), disabled=pag == 0,
+                  key="ficha_pag_prev", use_container_width=True)
+        p2.markdown(f"<div style='text-align:center;padding-top:6px'>Página <b>{pag + 1}</b> de {n_pag}</div>",
+                    unsafe_allow_html=True)
+        p3.button("Siguiente ▶", on_click=_fichas_pag, args=(1,), disabled=pag >= n_pag - 1,
+                  key="ficha_pag_next", use_container_width=True)
+
+
+def todos_prods_sorted(lst):
+    return sorted(set(lst))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Ficha técnica individual
+# ─────────────────────────────────────────────────────────────────────────────
+def _ficha_detalle(prod, df, stock_map):
+    st.button("← Volver al catálogo", on_click=_fichas_abrir, args=("",), key="ficha_volver")
+
+    fila = df[df["nombre"] == prod]
+    ficha = fila.iloc[0].to_dict() if not fila.empty else {}
+    ini = _FICHAS_INICIALES.get(prod, ("", "", "", ""))
+    cat = ficha.get("categoria") or CATEGORIAS_PRODUCTOS.get(prod, "")
+    color = _CAT_COLOR.get(cat, "#555")
+    pa = ficha.get("principio_activo", ini[0]) if ficha else ini[0]
+    pqs = ficha.get("para_que_sirve", ini[1]) if ficha else ini[1]
+    cul = ficha.get("cultivos", ini[2]) if ficha else ini[2]
+    dos = ficha.get("dosis", ini[3]) if ficha else ini[3]
+    prov = ficha.get("proveedor", "") if ficha else ""
+    obs = ficha.get("observaciones", "") if ficha else ""
+    stock = float(stock_map.get(prod, 0.0))
+
+    d = _parse_dosis(dos)
+    pack = _parse_pack(prod)
+    base_d = d[2] if d else None
+    pack_q = _pack_en(pack, base_d) if d else (pack[0] if pack else None)
+
+    st.html(f"""
+    <div style="background:linear-gradient(135deg,{color}30,{color}0d);border:1px solid {color}55;
+                border-left:6px solid {color};border-radius:10px;padding:18px 22px;margin:4px 0 14px 0">
+      <div style="font-size:0.72rem;letter-spacing:.12em;text-transform:uppercase;opacity:.65">Ficha técnica de producto</div>
+      <div style="font-size:1.55rem;font-weight:700;color:{color};line-height:1.25">{_hesc(prod)}</div>
+      <div style="margin-top:8px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <span style="background:{color};color:#fff;border-radius:4px;padding:2px 10px;font-size:0.75rem">{_hesc(cat or 'Sin categoría')}</span>
+        <span style="font-style:italic;opacity:.8;font-size:0.92rem">{_hesc(pa or 'Principio activo no cargado')}</span>
+      </div>
+    </div>""")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Stock actual (u.)", f"{stock:,.1f}")
+    m2.metric("Presentación (est.)", _fmt_cant(pack[0], pack[1] or base_d or "L") if pack else "—",
+              help="Inferida del nombre del producto; verificar contra MacroGest.")
+    m3.metric("Dosis recomendada", dos or "—")
+    if d and pack_q and d[1] > 0:
+        cob_min = stock * pack_q / d[1] if stock > 0 else 0
+        cob_max = stock * pack_q / d[0] if stock > 0 and d[0] > 0 else 0
+        m4.metric("Cobertura de stock", f"{cob_min:,.0f}–{cob_max:,.0f} ha" if cob_max != cob_min else f"{cob_min:,.0f} ha",
+                  help="Hectáreas tratables con el stock actual a dosis máxima–mínima.")
+    else:
+        m4.metric("Cobertura de stock", "—", help="Requiere dosis por hectárea y presentación reconocibles.")
+
+    t_ficha, t_calc, t_alt, t_edit, t_print = st.tabs(
+        ["📋 Ficha técnica", "🧮 Calculadora de aplicación", "🔁 Alternativas", "✏️ Editar", "🖨️ Imprimir"])
+
+    with t_ficha:
+        filas = [
+            ("Principio activo", pa), ("Categoría", cat), ("Uso / objetivo de control", pqs),
+            ("Cultivos recomendados", cul), ("Dosis recomendada", dos), ("Proveedor", prov),
+            ("Observaciones internas", obs),
+            ("Última edición", ficha.get("actualizado_en", "") if ficha else ""),
+        ]
+        trs = "".join(
+            f"<tr><td style='width:30%;padding:9px 14px;border-bottom:1px solid rgba(128,128,128,.25);"
+            f"font-weight:600;opacity:.7'>{_hesc(k)}</td>"
+            f"<td style='padding:9px 14px;border-bottom:1px solid rgba(128,128,128,.25)'>{_hesc(str(v)) if v else '—'}</td></tr>"
+            for k, v in filas)
+        st.html(f"<table style='width:100%;border-collapse:collapse;font-size:0.95rem'>{trs}</table>")
+        if cul:
+            st.markdown("**Cultivos**")
+            st.markdown(" ".join(f":{_BADGE_COLOR.get(cat, 'gray')}-badge[{c.strip()}]"
+                                 for c in cul.split(",") if c.strip()))
+        if not ficha:
+            st.warning("Este producto está en el stock pero todavía no tiene ficha cargada. Completala en la pestaña **Editar**.")
+
+    with t_calc:
+        st.caption("Dimensioná una aplicación: producto necesario, envases, cobertura del stock y tanques de pulverización.")
+        c1, c2 = st.columns(2)
+        ha = c1.number_input("Superficie a tratar (ha)", min_value=1.0, value=100.0, step=10.0,
+                             key=f"calc_ha_{_slug(prod)}")
+        if d and d[0] != d[1]:
+            unidad_txt = "cc/ha" if base_d == "L" else "g/ha"
+            mult = 1000.0
+            dosis_ui = c2.slider(f"Dosis ({unidad_txt})", float(d[0] * mult), float(d[1] * mult),
+                                 float((d[0] + d[1]) / 2 * mult), step=max((d[1] - d[0]) * mult / 50, 0.1),
+                                 key=f"calc_dosis_{_slug(prod)}",
+                                 help="Rango tomado de la ficha. Ajustá según etiqueta y condiciones.")
+            dosis = dosis_ui / mult
+            base = base_d
+        else:
+            val_def = d[0] if d else 0.0
+            base = base_d or "L"
+            dosis = c2.number_input(f"Dosis ({base}/ha)", min_value=0.0, value=float(val_def), step=0.05,
+                                    format="%.3f", key=f"calc_dosis_{_slug(prod)}_{base}",
+                                    help="La ficha no trae un rango por hectárea; ingresá la dosis de etiqueta.")
+        if dosis <= 0:
+            st.info("Ingresá una dosis mayor a 0 para calcular.")
+        else:
+            total = ha * dosis
+            pq = _pack_en(pack, base)
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric("Producto necesario", _fmt_cant(total, base))
+            if pq:
+                env = _math.ceil(total / pq)
+                saldo = stock - env
+                r2.metric("Envases necesarios", f"{env:,}", help=f"Presentación estimada: {_fmt_cant(pq, base)}")
+                r3.metric("Stock actual", f"{stock:,.0f}")
+                r4.metric("Saldo", f"{saldo:,.0f}", delta="Cubre" if saldo >= 0 else "Faltan envases",
+                          delta_color="normal" if saldo >= 0 else "inverse")
+                cobertura = (stock * pq / dosis) if stock > 0 else 0.0
+                st.progress(min(1.0, cobertura / ha) if ha else 0.0,
+                            text=f"Cobertura del stock: {cobertura:,.0f} ha de {ha:,.0f} ha ({min(100, cobertura / ha * 100):.0f}%)")
+            else:
+                r2.metric("Envases necesarios", "—", help="No se pudo inferir la presentación del nombre.")
+                r3.metric("Stock actual", f"{stock:,.0f}")
+            st.markdown("**Pulverización**")
+            q1, q2 = st.columns(2)
+            caudal = q1.number_input("Caudal (L de caldo / ha)", min_value=5.0, value=80.0, step=5.0,
+                                     key=f"calc_caudal_{_slug(prod)}")
+            tanque = q2.number_input("Capacidad del tanque (L)", min_value=100.0, value=3000.0, step=100.0,
+                                     key=f"calc_tanque_{_slug(prod)}")
+            ha_tanque = tanque / caudal
+            t1, t2, t3 = st.columns(3)
+            t1.metric("Hectáreas por tanque", f"{ha_tanque:,.1f}")
+            t2.metric("Producto por tanque", _fmt_cant(dosis * ha_tanque, base))
+            t3.metric("Tanques necesarios", f"{_math.ceil(ha / ha_tanque):,}")
+            st.caption("Estimación de apoyo. La dosis definitiva depende de la etiqueta del producto, "
+                       "el cultivo, el estado de la maleza/plaga y las condiciones de aplicación.")
+
+    with t_alt:
+        pa_l = (pa or "").strip().lower()
+        mis_cult = {c for c in _cultivos_lista(cul) if c not in ("Todos los cultivos", "Uso general")}
+        otros = df[df["nombre"] != prod]
+        mismos = otros[(otros["principio_activo"].str.strip().str.lower() == pa_l)] if pa_l else otros.iloc[0:0]
+        simil = otros[(otros["categoria"] == cat) & (~otros["nombre"].isin(mismos["nombre"]))
+                      & otros["cult_list"].apply(lambda l: bool(mis_cult & set(l)))] if cat and mis_cult else otros.iloc[0:0]
+        alt = pd.concat([mismos.assign(Relación="Mismo principio activo"),
+                         simil.assign(Relación="Misma categoría y cultivo")]).head(30)
+        if alt.empty:
+            st.info("No se encontraron productos alternativos en el catálogo.")
+        else:
+            st.caption("Sustitutos posibles según principio activo, categoría y cultivo. Clic en una fila para abrir su ficha.")
+            tabla = alt[["nombre", "Relación", "principio_activo", "dosis", "stock"]].copy()
+            tabla.columns = ["Producto", "Relación", "Principio activo", "Dosis", "Stock"]
+            ev = st.dataframe(tabla, use_container_width=True, hide_index=True, on_select="rerun",
+                              selection_mode="single-row", key=f"ficha_alt_{_slug(prod)}",
+                              column_config={"Stock": st.column_config.NumberColumn(format="%.1f")})
+            _abrir_desde_tabla(ev, alt["nombre"].tolist())
+
+    with t_edit:
+        k = _slug(prod)
+        cats_edit = [c for c in _CATS_ORDEN if c != "Todos"]
+        e_cat = st.selectbox("Categoría", cats_edit, index=cats_edit.index(cat) if cat in cats_edit else 0,
+                             key=f"fe_cat_{k}")
+        e_pa = st.text_input("Principio activo", value=pa, key=f"fe_pa_{k}")
+        e_pqs = st.text_area("Uso / objetivo de control", value=pqs, key=f"fe_pqs_{k}", height=90)
+        e1, e2 = st.columns(2)
+        e_cul = e1.text_input("Cultivos", value=cul, key=f"fe_cul_{k}", help="Ej: Soja, Maíz, Trigo")
+        e_dos = e2.text_input("Dosis", value=dos, key=f"fe_dos_{k}", help="Ej: 1,5-2,0 L/ha (el formato '… L/ha' habilita la calculadora)")
+        e_prov = st.text_input("Proveedor", value=prov, key=f"fe_prov_{k}")
+        e_obs = st.text_area("Observaciones internas", value=obs, key=f"fe_obs_{k}", height=70)
+        if st.button("💾 Guardar ficha", key=f"fe_save_{k}", type="primary"):
+            from datetime import datetime
+            guardar_ficha(prod, {
+                "principio_activo": e_pa, "categoria": e_cat, "para_que_sirve": e_pqs,
+                "cultivos": e_cul, "dosis": e_dos, "proveedor": e_prov, "observaciones": e_obs,
+                "actualizado_en": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            })
+            st.success("✅ Ficha guardada.")
+            _rerun_fragment()
+
+    with t_print:
+        _html_print = _html_ficha_imprimible(prod, pa, pqs, cul, dos, prov, obs, cat, color)
+        _fname = prod.replace(" ", "_").replace("/", "_")[:40] + ".html"
+        st.download_button("🖨️ Descargar ficha imprimible (HTML)", data=_html_print.encode("utf-8"),
+                           file_name=_fname, mime="text/html", key=f"ficha_print_{_slug(prod)}",
+                           help="Abrí el archivo en el navegador → Ctrl+P → Guardar como PDF")
+        st.caption("Formato A4 listo para imprimir o guardar como PDF.")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Planificador de campaña
+# ─────────────────────────────────────────────────────────────────────────────
+def _fichas_planificador(df):
+    st.caption("Armá un plan de aplicación por cultivo: define la superficie, elegí los productos y verificá si el stock alcanza.")
+    todos_cult = sorted({c for lst in df["cult_list"] for c in lst if c not in ("Todos los cultivos", "Uso general")})
+    pref = [c for c in ("Soja", "Maíz", "Trigo", "Girasol") if c in todos_cult]
+    cultivos = pref + [c for c in todos_cult if c not in pref]
+    c1, c2, c3 = st.columns([1, 1, 2])
+    cultivo = c1.selectbox("Cultivo", cultivos, key="plan_cultivo")
+    ha = c2.number_input("Superficie (ha)", min_value=1.0, value=100.0, step=10.0, key="plan_ha")
+    cats = [c for c in _CATS_ORDEN if c != "Todos"]
+    cats_sel = c3.multiselect("Categorías", cats, default=[c for c in ("Herbicida", "Fungicida", "Insecticida") if c in cats],
+                              key="plan_cats")
+    cand = df[df["cult_list"].apply(lambda l: cultivo in l or "Todos los cultivos" in l)]
+    if cats_sel:
+        cand = cand[cand["categoria"].isin(cats_sel)]
+    prods = st.multiselect(f"Productos del plan ({len(cand)} disponibles para {cultivo})",
+                           sorted(cand["nombre"].tolist()), key=f"plan_prods_{cultivo}")
+    if not prods:
+        st.info("Elegí uno o más productos para armar el plan.")
+        return
+    filas = []
+    for p in prods:
+        r = df[df["nombre"] == p].iloc[0]
+        d = _parse_dosis(r["dosis"])
+        filas.append({"Producto": p,
+                      "Dosis/ha": float(round((d[0] + d[1]) / 2, 4)) if d else 0.0,
+                      "Unidad": d[2] if d else "L"})
+    base_df = pd.DataFrame(filas)
+    st.markdown("**Dosis del plan** (editables, en L o kg por hectárea)")
+    ed = st.data_editor(
+        base_df, hide_index=True, use_container_width=True, num_rows="fixed",
+        key=f"plan_ed_{cultivo}_{_slug('|'.join(prods))}",
+        column_config={
+            "Producto": st.column_config.TextColumn(disabled=True),
+            "Dosis/ha": st.column_config.NumberColumn(min_value=0.0, step=0.01, format="%.3f"),
+            "Unidad": st.column_config.SelectboxColumn(options=["L", "kg"]),
+        })
+    res = []
+    for _, r in ed.iterrows():
+        row = df[df["nombre"] == r["Producto"]].iloc[0]
+        dosis = float(r["Dosis/ha"] or 0)
+        total = ha * dosis
+        pq = _pack_en(_parse_pack(r["Producto"]), r["Unidad"])
+        stock = float(row["stock"])
+        if pq and total > 0:
+            env = _math.ceil(total / pq)
+            saldo = stock - env
+            estado = "✅ Cubre" if saldo >= 0 else f"⚠️ Faltan {abs(saldo):,.0f}"
+        else:
+            env, saldo = None, None
+            estado = "❓ Sin dosis" if total <= 0 else "❓ Sin presentación"
+        res.append({"Producto": r["Producto"], "Dosis/ha": dosis, "Unidad": r["Unidad"],
+                    "Total necesario": round(total, 2),
+                    "Presentación": round(pq, 3) if pq else None,
+                    "Envases necesarios": env, "Stock (u.)": stock, "Saldo (u.)": saldo, "Estado": estado})
+    rdf = pd.DataFrame(res)
+    faltan = int(rdf["Estado"].str.startswith("⚠️").sum())
+    sin_dato = int(rdf["Estado"].str.startswith("❓").sum())
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Productos en el plan", len(rdf))
+    k2.metric("Superficie", f"{ha:,.0f} ha")
+    k3.metric("Con faltante", faltan, delta="revisar compra" if faltan else None, delta_color="inverse")
+    k4.metric("Sin datos para calcular", sin_dato)
+    st.dataframe(rdf, use_container_width=True, hide_index=True, column_config={
+        "Dosis/ha": st.column_config.NumberColumn(format="%.3f"),
+        "Total necesario": st.column_config.NumberColumn(format="%.1f", help="En L o kg según la unidad"),
+        "Presentación": st.column_config.NumberColumn(format="%.2f", help="Tamaño del envase (L o kg), inferido del nombre"),
+        "Stock (u.)": st.column_config.NumberColumn(format="%.1f"),
+        "Saldo (u.)": st.column_config.NumberColumn(format="%.1f"),
+    })
+    st.download_button("📥 Exportar plan a Excel", data=to_excel_bytes(rdf, "Plan_Aplicacion"),
+                       file_name=f"plan_{cultivo}_{int(ha)}ha.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       key="plan_xlsx")
+    st.caption("Estimación: la presentación se infiere del nombre del producto (x 5, x 20, etc.) y el stock se toma de MacroGest. "
+               "Verificar antes de decidir compras.")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Análisis del catálogo (matriz cultivo × categoría y calidad de datos)
+# ─────────────────────────────────────────────────────────────────────────────
+def _fichas_analisis(df):
+    ex = df.explode("cult_list").rename(columns={"cult_list": "cultivo"})
+    ex = ex[ex["cultivo"].notna() & (ex["cultivo"] != "") & (ex["categoria"] != "")]
+    ex = ex[~ex["cultivo"].isin(["Todos los cultivos", "Uso general"])]
+    if ex.empty:
+        st.info("Sin datos suficientes para el análisis.")
+        return
+    top = ex["cultivo"].value_counts().head(10).index.tolist()
+    mat = (ex[ex["cultivo"].isin(top)].pivot_table(index="cultivo", columns="categoria",
+                                                   values="nombre", aggfunc="count", fill_value=0)
+           .reindex(top))
+    st.markdown("#### Cobertura del catálogo: cultivo × categoría")
+    fig = px.imshow(mat, text_auto=True, aspect="auto", color_continuous_scale="Greens",
+                    labels=dict(x="Categoría", y="Cultivo", color="Productos"))
+    fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10), coloraxis_showscale=False)
+    st.plotly_chart(fig, use_container_width=True)
+
+    a1, a2 = st.columns(2)
+    cult_sel = a1.selectbox("Cultivo", top, key="an_cult")
+    cat_opts = [c for c in mat.columns if mat.loc[cult_sel, c] > 0] if cult_sel in mat.index else []
+    cat_sel = a2.selectbox("Categoría", ["Todas"] + cat_opts, key="an_cat")
+    sub = ex[ex["cultivo"] == cult_sel]
+    if cat_sel != "Todas":
+        sub = sub[sub["categoria"] == cat_sel]
+    tabla = sub[["nombre", "categoria", "principio_activo", "dosis", "stock"]].drop_duplicates("nombre").sort_values("nombre")
+    st.caption(f"**{len(tabla)}** producto(s) para **{cult_sel}**" + (f" · {cat_sel}" if cat_sel != "Todas" else "")
+               + " — clic en una fila para abrir su ficha")
+    t2 = tabla.copy()
+    t2.columns = ["Producto", "Categoría", "Principio activo", "Dosis", "Stock"]
+    ev = st.dataframe(t2, use_container_width=True, hide_index=True, on_select="rerun",
+                      selection_mode="single-row", key="an_tabla",
+                      column_config={"Stock": st.column_config.NumberColumn(format="%.1f")})
+    _abrir_desde_tabla(ev, tabla["nombre"].tolist())
+
+    st.markdown("#### Calidad de datos del catálogo")
+    campos = {"principio_activo": "Principio activo", "para_que_sirve": "Uso", "cultivos": "Cultivos", "dosis": "Dosis"}
+    q1, q2, q3, q4 = st.columns(4)
+    for col, (c, lab) in zip((q1, q2, q3), list(campos.items())[:3]):
+        col.metric(lab, f"{(df[c].str.strip() != '').mean() * 100:.0f}%")
+    q4.metric("Dosis calculable (L/ha, g/ha)", f"{df['dosis_ok'].mean() * 100:.0f}%",
+              help="Fichas cuya dosis está en formato por hectárea y habilita la calculadora y el planificador.")
+    inc = df[~df["completa"] | ~df["dosis_ok"]].copy()
+    if inc.empty:
+        st.success("Todas las fichas están completas y con dosis calculable.")
+    else:
+        def _falta(r):
+            f = [lab for c, lab in campos.items() if not str(r[c]).strip()]
+            if str(r["dosis"]).strip() and not r["dosis_ok"]:
+                f.append("Dosis en formato por ha")
+            return ", ".join(f)
+        inc["Falta"] = inc.apply(_falta, axis=1)
+        inc = inc.sort_values("nombre")
+        with st.expander(f"Fichas a completar ({len(inc)})", expanded=False):
+            t3 = inc[["nombre", "categoria", "Falta"]].copy()
+            t3.columns = ["Producto", "Categoría", "Falta"]
+            ev2 = st.dataframe(t3, use_container_width=True, hide_index=True, on_select="rerun",
+                               selection_mode="single-row", key="an_incompletas")
+            _abrir_desde_tabla(ev2, inc["nombre"].tolist())
+
+
 @st.fragment
 def _render_tab_fichas():
-    st.subheader("📖 Fichas de Productos")
+    st.subheader("📖 Fichas Técnicas de Productos")
 
-    col_ini, col_upd, _ = st.columns([1, 1, 3])
-    with col_ini:
-        if st.button("🔄 Cargar fichas iniciales", help="Inserta las fichas que aún no existen en la base."):
-            with st.spinner("Cargando fichas..."):
-                inicializar_fichas_default()
-            st.success("✅ Fichas cargadas.")
-            _rerun_fragment()
-    with col_upd:
-        if st.button("⚠️ Actualizar TODAS las fichas", help="Sobreescribe todos los datos con los valores corregidos del sistema."):
-            with st.spinner("Actualizando..."):
-                inicializar_fichas_default(sobreescribir=True)
-            st.success("✅ Todas las fichas actualizadas.")
-            _rerun_fragment()
+    if st.session_state.get("_fichas_modo_next"):
+        st.session_state["fichas_modo"] = st.session_state.pop("_fichas_modo_next")
 
-    st.markdown("---")
+    with st.expander("⚙️ Mantenimiento del catálogo", expanded=False):
+        col_ini, col_upd = st.columns(2)
+        with col_ini:
+            if st.button("🔄 Cargar fichas iniciales", help="Inserta las fichas que aún no existen en la base.",
+                         use_container_width=True):
+                with st.spinner("Cargando fichas..."):
+                    inicializar_fichas_default()
+                st.success("✅ Fichas cargadas.")
+                _rerun_fragment()
+        with col_upd:
+            ok_sobre = st.checkbox("Entiendo que se pisan las ediciones manuales", key="fichas_ok_sobre")
+            if st.button("⚠️ Actualizar TODAS las fichas", disabled=not ok_sobre, use_container_width=True,
+                         help="Sobreescribe todos los datos con los valores base del sistema."):
+                with st.spinner("Actualizando..."):
+                    inicializar_fichas_default(sobreescribir=True)
+                st.success("✅ Todas las fichas actualizadas.")
+                _rerun_fragment()
 
     todas = obtener_todas_fichas()
     try:
-        stock_df_f = obtener_stock_full()[["Producto","stock_actual"]].copy()
-        stock_df_f.columns = ["nombre","stock_actual"]
+        stock_df_f = obtener_stock_full()[["Producto", "Stock Actual"]].copy()
+        stock_df_f.columns = ["nombre", "stock_actual"]
         stk_prods = sorted(stock_df_f["nombre"].dropna().unique().tolist())
+        stock_map = stock_df_f.groupby("nombre")["stock_actual"].sum().to_dict()
     except Exception:
         stock_df_f = None
-        stk_prods  = []
+        stk_prods = []
+        stock_map = {}
     prods_fichas = sorted(todas["nombre"].tolist()) if not todas.empty else []
-    todos_prods  = sorted(set(stk_prods + prods_fichas + list(_FICHAS_INICIALES.keys())))
+    todos_prods = sorted(set(stk_prods + prods_fichas + list(_FICHAS_INICIALES.keys())))
+    df_enr = _fichas_enriquecidas(todas, stock_map) if not todas.empty else None
 
-    modo = st.radio("", ["🔍 Buscar & Ver", "✏️ Editar en tabla", "⚖️ Comparar productos"],
-                    horizontal=True, key="fichas_modo", label_visibility="collapsed")
+    st.session_state.setdefault("fichas_modo", "📚 Catálogo")
+    modo = st.segmented_control(
+        "Sección", ["📚 Catálogo", "🧮 Planificador", "📊 Análisis", "✏️ Editar en tabla", "⚖️ Comparar productos"],
+        key="fichas_modo", label_visibility="collapsed") or "📚 Catálogo"
     st.markdown("---")
 
     # ══════════════════════════════════════════════════════════════════════════
-    # MODO: BUSCAR & VER
+    # MODO: CATÁLOGO + FICHA TÉCNICA
     # ══════════════════════════════════════════════════════════════════════════
-    if modo == "🔍 Buscar & Ver":
-        col_srch, col_cat_f = st.columns([3, 1])
-        with col_srch:
-            texto_busq = st.text_input("🔍 Buscar en fichas Y stock",
-                                        placeholder="Ej: orugas, hoja ancha, soja, glifosato, roya...",
-                                        key="ficha_texto_busq")
-        with col_cat_f:
-            cat_f = st.selectbox("Categoría", _CATS_ORDEN, key="ficha_cat_fil")
-
-        if texto_busq and not todas.empty:
-            _q = texto_busq.lower()
-            # Búsqueda en fichas
-            _campos = ["nombre","principio_activo","para_que_sirve","cultivos","dosis","observaciones"]
-            _mask = todas[_campos].apply(lambda c: c.astype(str).str.lower().str.contains(_q, na=False)).any(axis=1)
-            _res  = todas[_mask].copy()
-            # Merge con stock
-            if stock_df_f is not None and not _res.empty:
-                _res = _res.merge(stock_df_f, on="nombre", how="left")
-                _res["stock_actual"] = _res["stock_actual"].fillna(0)
-            if not _res.empty:
-                st.success(f"**{len(_res)} producto(s)** encontrados para «{texto_busq}»")
-                _cols = ["nombre","categoria","principio_activo","para_que_sirve","cultivos","dosis"]
-                if "stock_actual" in _res.columns:
-                    _cols.append("stock_actual")
-                _tbl_r = _res[_cols].copy()
-                _tbl_r.columns = (["Producto","Categoría","Principio Activo","Para qué sirve","Cultivos","Dosis","Stock"] if "stock_actual" in _res.columns
-                                   else ["Producto","Categoría","Principio Activo","Para qué sirve","Cultivos","Dosis"])
-                col_cfg = {
-                    "Producto":         st.column_config.TextColumn("Producto", width="medium"),
-                    "Categoría":        st.column_config.TextColumn("Cat.", width="small"),
-                    "Principio Activo": st.column_config.TextColumn("Principio Activo", width="medium"),
-                    "Para qué sirve":   st.column_config.TextColumn("Para qué sirve", width="large"),
-                    "Cultivos":         st.column_config.TextColumn("Cultivos", width="small"),
-                    "Dosis":            st.column_config.TextColumn("Dosis", width="small"),
-                }
-                if "Stock" in _tbl_r.columns:
-                    col_cfg["Stock"] = st.column_config.NumberColumn("Stock", format="%.1f")
-                st.dataframe(_tbl_r, use_container_width=True, hide_index=True, column_config=col_cfg)
-            else:
-                st.warning(f"Sin resultados para «{texto_busq}»")
-            st.markdown("---")
-
-        if cat_f != "Todos":
-            todos_prods_lista = [p for p in todos_prods if CATEGORIAS_PRODUCTOS.get(p, "") == cat_f]
+    if modo in ("📚 Catálogo", "🧮 Planificador", "📊 Análisis") and df_enr is None:
+        st.info("Hacé click en **⚙️ Mantenimiento → 🔄 Cargar fichas iniciales** para poblar el catálogo.")
+        return
+    if modo == "📚 Catálogo":
+        sel = st.session_state.get("ficha_sel", "")
+        if sel:
+            _ficha_detalle(sel, df_enr, stock_map)
         else:
-            todos_prods_lista = todos_prods
-        prod_sel = st.selectbox("Ver / editar ficha de un producto", [""] + todos_prods_lista, key="ficha_prod_sel")
+            _fichas_catalogo(df_enr, todos_prods)
+        return
+    elif modo == "🧮 Planificador":
+        _fichas_planificador(df_enr)
+        return
+    elif modo == "📊 Análisis":
+        _fichas_analisis(df_enr)
+        return
 
-        if not prod_sel:
-            st.caption(f"**{len(todos_prods)} productos** en el catálogo.")
-            if not todas.empty:
-                for cat_name in [c for c in _CATS_ORDEN if c != "Todos"]:
-                    if cat_f != "Todos" and cat_f != cat_name:
-                        continue
-                    prods_cat = todas[todas["categoria"] == cat_name]
-                    if not prods_cat.empty:
-                        with st.expander(f"**{cat_name}** ({len(prods_cat)} productos)", expanded=(cat_f != "Todos")):
-                            _tbl = prods_cat[["nombre","principio_activo","para_que_sirve","cultivos","dosis"]].copy()
-                            _tbl.columns = ["Producto","Principio Activo","Para qué sirve","Cultivos","Dosis"]
-                            st.dataframe(_tbl, use_container_width=True, hide_index=True,
-                                         column_config={
-                                             "Producto":         st.column_config.TextColumn("Producto", width="medium"),
-                                             "Principio Activo": st.column_config.TextColumn("Principio Activo", width="medium"),
-                                             "Para qué sirve":   st.column_config.TextColumn("Para qué sirve", width="large"),
-                                             "Cultivos":         st.column_config.TextColumn("Cultivos", width="small"),
-                                             "Dosis":            st.column_config.TextColumn("Dosis", width="small"),
-                                         })
-            else:
-                st.info("Hacé click en **🔄 Cargar fichas iniciales** para poblar el catálogo.")
-            return
-
-        # ── Ficha individual ─────────────────────────────────────────────────
-        ficha    = obtener_ficha(prod_sel)
-        ini      = _FICHAS_INICIALES.get(prod_sel, ("","","",""))
-        cat_prod = CATEGORIAS_PRODUCTOS.get(prod_sel, "")
-        color    = _CAT_COLOR.get(cat_prod, "#555")
-
-        _pa  = ficha.get("principio_activo", ini[0]) if ficha else ini[0]
-        _pqs = ficha.get("para_que_sirve",   ini[1]) if ficha else ini[1]
-        _cul = ficha.get("cultivos",         ini[2]) if ficha else ini[2]
-        _dos = ficha.get("dosis",            ini[3]) if ficha else ini[3]
-        _prov= ficha.get("proveedor",        "")     if ficha else ""
-        _obs = ficha.get("observaciones",    "")     if ficha else ""
-
-        st.html(f"""
-        <div style="background:{color}18;border-left:4px solid {color};border-radius:8px;padding:16px 20px;margin-bottom:4px">
-          <div style="font-size:1.4rem;font-weight:700;color:{color}">{prod_sel}</div>
-          <div style="margin-top:6px">
-            <span style="background:{color};color:#fff;border-radius:4px;padding:2px 10px;font-size:0.75rem">{cat_prod}</span>
-            &nbsp;<span style="color:#666;font-style:italic;font-size:0.9rem">{_pa}</span>
-          </div>
-        </div>
-        """)
-
-        # Botón imprimir / exportar
-        _html_print = _html_ficha_imprimible(prod_sel, _pa, _pqs, _cul, _dos, _prov, _obs, cat_prod, color)
-        _fname = prod_sel.replace(" ","_").replace("/","_")[:40] + ".html"
-        col_p1, col_p2 = st.columns([1, 5])
-        with col_p1:
-            st.download_button("🖨️ Imprimir / PDF", data=_html_print.encode("utf-8"),
-                               file_name=_fname, mime="text/html",
-                               help="Descarga y abrí el archivo en el navegador → Ctrl+P → Guardar como PDF",
-                               key="ficha_print_btn")
-
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(f"**🧪 Principio activo:** {_pa or '—'}")
-            st.markdown("**🎯 Para qué sirve:**")
-            st.write(_pqs or "—")
-            st.markdown(f"**🌱 Cultivos:** {_cul or '—'}")
-        with c2:
-            st.markdown(f"**💧 Dosis:** {_dos or '—'}")
-            st.markdown(f"**🏭 Proveedor:** {_prov or '—'}")
-            if _obs:
-                st.markdown(f"**📝 Observaciones:** {_obs}")
-            if ficha and ficha.get("actualizado_en"):
-                st.caption(f"Última edición: {ficha['actualizado_en']}")
-            # Stock actual
-            if stock_df_f is not None:
-                _stk_row = stock_df_f[stock_df_f["nombre"] == prod_sel]
-                if not _stk_row.empty:
-                    _stk_val = _stk_row["stock_actual"].sum()
-                    st.metric("📦 Stock actual", f"{_stk_val:,.1f}")
-
-        st.markdown("---")
-        with st.expander("✏️ Editar ficha", expanded=not bool(ficha)):
-            from datetime import datetime
-            e_pa   = st.text_input("Principio activo",     value=_pa,   key="fe_pa")
-            e_pqs  = st.text_area("Para qué sirve",        value=_pqs,  key="fe_pqs", height=80)
-            e_cul  = st.text_input("Cultivos",             value=_cul,  key="fe_cul", help="Ej: Soja, Maíz, Trigo")
-            e_dos  = st.text_input("Dosis",                value=_dos,  key="fe_dos", help="Ej: 1,5-2,0 L/ha")
-            e_prov = st.text_input("Proveedor",            value=_prov, key="fe_prov")
-            e_obs  = st.text_area("Observaciones internas",value=_obs,  key="fe_obs", height=60)
-            if st.button("💾 Guardar ficha", key="fe_save"):
-                guardar_ficha(prod_sel, {
-                    "principio_activo": e_pa, "categoria": cat_prod,
-                    "para_que_sirve": e_pqs, "cultivos": e_cul, "dosis": e_dos,
-                    "proveedor": e_prov, "observaciones": e_obs,
-                    "actualizado_en": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                })
-                st.success("✅ Ficha guardada.")
-                _rerun_fragment()
 
     # ══════════════════════════════════════════════════════════════════════════
     # MODO: EDITAR EN TABLA
